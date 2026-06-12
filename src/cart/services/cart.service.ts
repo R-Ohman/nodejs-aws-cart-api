@@ -1,62 +1,122 @@
-import { Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
-import { Cart, CartStatuses } from '../models';
-import { PutCartPayload } from 'src/order/type';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+
+import { CartStatuses } from '../models';
+import { CartEntity } from '../entities/cart.entity';
+import { CartItemEntity } from '../entities/cart-item.entity';
+import { OrderEntity } from '../../order/entities/order.entity';
+import { calculateCartTotal } from '../models-rules';
+import { CreateOrderDto, PutCartPayload } from '../../order/type';
 
 @Injectable()
 export class CartService {
-  private userCarts: Record<string, Cart> = {};
+  constructor(
+    @InjectRepository(CartEntity)
+    private readonly cartRepository: Repository<CartEntity>,
+    @InjectRepository(CartItemEntity)
+    private readonly cartItemRepository: Repository<CartItemEntity>,
+    private readonly dataSource: DataSource,
+  ) {}
 
-  findByUserId(userId: string): Cart {
-    return this.userCarts[userId];
+  async findByUserId(userId: string): Promise<CartEntity | null> {
+    return this.cartRepository.findOne({
+      where: { user_id: userId, status: CartStatuses.OPEN },
+    });
   }
 
-  createByUserId(user_id: string): Cart {
-    const timestamp = Date.now();
-
-    const userCart = {
-      id: randomUUID(),
+  async createByUserId(user_id: string): Promise<CartEntity> {
+    const cart = this.cartRepository.create({
       user_id,
-      created_at: timestamp,
-      updated_at: timestamp,
       status: CartStatuses.OPEN,
       items: [],
-    };
+    });
 
-    this.userCarts[user_id] = userCart;
-
-    return userCart;
+    return this.cartRepository.save(cart);
   }
 
-  findOrCreateByUserId(userId: string): Cart {
-    const userCart = this.findByUserId(userId);
+  async findOrCreateByUserId(userId: string): Promise<CartEntity> {
+    const cart = await this.findByUserId(userId);
 
-    if (userCart) {
-      return userCart;
-    }
-
-    return this.createByUserId(userId);
+    return cart ?? this.createByUserId(userId);
   }
 
-  updateByUserId(userId: string, payload: PutCartPayload): Cart {
-    const userCart = this.findOrCreateByUserId(userId);
+  async updateByUserId(
+    userId: string,
+    { product, count }: PutCartPayload,
+  ): Promise<CartEntity> {
+    const cart = await this.findOrCreateByUserId(userId);
 
-    const index = userCart.items.findIndex(
-      ({ product }) => product.id === payload.product.id,
-    );
+    const existing = await this.cartItemRepository.findOne({
+      where: { cart_id: cart.id, product_id: product.id },
+    });
 
-    if (index === -1) {
-      userCart.items.push(payload);
-    } else if (payload.count === 0) {
-      userCart.items.splice(index, 1);
+    if (count === 0) {
+      if (existing) {
+        await this.cartItemRepository.remove(existing);
+      }
+    } else if (existing) {
+      existing.count = count;
+      await this.cartItemRepository.save(existing);
     } else {
-      userCart.items[index] = payload;
+      await this.cartItemRepository.save(
+        this.cartItemRepository.create({
+          cart_id: cart.id,
+          product_id: product.id,
+          count,
+        }),
+      );
     }
 
-    return userCart;
+    return this.findOrCreateByUserId(userId);
   }
 
-  removeByUserId(userId): void {
-    this.userCarts[userId] = null;
+  async removeByUserId(userId: string): Promise<void> {
+    const cart = await this.findByUserId(userId);
+
+    if (cart) {
+      await this.cartRepository.remove(cart);
+    }
+  }
+
+  async checkout(userId: string, body: CreateOrderDto): Promise<OrderEntity> {
+    return this.dataSource.transaction(async (manager) => {
+      const cart = await manager.findOne(CartEntity, {
+        where: { user_id: userId, status: CartStatuses.OPEN },
+      });
+
+      if (!cart || !cart.items?.length) {
+        throw new BadRequestException('Cart is empty');
+      }
+
+      const total = calculateCartTotal(
+        cart.items.map((item) => ({
+          product: {
+            id: item.product_id,
+            title: '',
+            description: '',
+            price: 0,
+          },
+          count: item.count,
+        })),
+      );
+
+      const order = manager.create(OrderEntity, {
+        user_id: userId,
+        cart_id: cart.id,
+        payment: (body as any).payment ?? {},
+        delivery: (body.address as unknown as Record<string, unknown>) ?? {},
+        comments: body.address?.comment ?? '',
+        status: 'ORDERED',
+        total,
+      });
+
+      const savedOrder = await manager.save(OrderEntity, order);
+
+      cart.status = CartStatuses.ORDERED;
+      await manager.save(CartEntity, cart);
+
+      return savedOrder;
+    });
   }
 }
