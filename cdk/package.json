@@ -1,0 +1,27 @@
+{
+  "name": "cart-api-infrastructure",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "cart-api": "bin/cart-api.ts"
+  },
+  "scripts": {
+    "build": "tsc",
+    "synth": "cdk synth",
+    "deploy": "cdk deploy",
+    "destroy": "cdk destroy",
+    "cdk": "cdk"
+  },
+  "devDependencies": {
+    "@types/node": "^20.3.1",
+    "aws-cdk": "^2.1126.0",
+    "dotenv": "^16.4.7",
+    "esbuild": "^0.24.0",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.5.4"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.250.0",
+    "constructs": "^10.6.0"
+  }
+}
